@@ -1,6 +1,6 @@
 # fuse-zstd-experiments
 
-Experiments with Meta's [seekable zstd](https://github.com/facebook/zstd/tree/dev/contrib/seekable_format) format: re-encode archives for random access, then mount them via FUSE without fully decompressing to disk.
+Experiments with Meta's [seekable zstd](https://github.com/facebook/zstd/tree/dev/contrib/seekable_format) format: re-encode archives for random access, then expose disk images as read-only ublk block devices without fully decompressing them to disk. A FUSE file mount is also available.
 
 ## Build and install
 
@@ -21,6 +21,11 @@ installed separately from the binaries. For Zsh, add `~/.zfunc` to `fpath` in
 your `.zshrc` (or set `ZSH_COMPLETION_DIR` to a directory already on `fpath`).
 Both install tasks warn and ask before replacing existing files. `just clean`
 removes the workspace build artifacts.
+
+`just build` and `just install` include both backends. To omit one, set
+`CARGO_NO_DEFAULT_FEATURES=1` and `CARGO_FEATURES=ublk` or `CARGO_FEATURES=fuse`
+with either command. The mount tool requires at least one backend.
+The ublk build uses `libublk` and needs Linux ublk headers and libclang.
 
 `just build-examples` regenerates two seekable images in `examples/` using
 `dd`, `mkfs.ext2`, `mkfs.vfat`, and `mcopy`. The source images are temporary; only
@@ -58,16 +63,28 @@ zstd-seekify ~/backups/dell_latitude_backup.img --skip-meta
 
 zstd-seekable-mount
 ---
-Mount a seekable `.zst` file as a FUSE filesystem. The decompressed payload is exposed as a single read-only regular file whose name comes from metadata inside the archive, independent of the archive's filename. If the metadata is absent or invalid, the file is named `disk.img`, as with older archives. Large images (e.g. disk backups) can be accessed without storing the full uncompressed size on disk.
+Expose a seekable `.zst` image as a read-only Linux block device. By default,
+the tool starts a ublk server and prints the allocated `/dev/ublkbN` path.
+Keep the process running while the block device is in use; Ctrl+C removes it.
+The image size must be a nonzero multiple of 512 bytes. The kernel ublk driver
+and access to `/dev/ublk-control` are required (load the `ublk_drv` module if
+needed). Mount the filesystem on the device from another terminal.
+
+Select `--backend fuse` for the old single-file mount. Its visible filename
+comes from metadata inside the archive; when metadata is absent or invalid it
+uses `disk.img`.
 
 **Usage**
 
 ```sh
-# mount with defaults (mount point: ./.zstd-seekable-mount)
+# expose a read-only block device (default backend)
 zstd-seekable-mount ~/Documents/dell_latitude_backup/dell_latitude_backup.img.seek.zst
 
-# custom mount point
-zstd-seekable-mount ~/backups/dell_latitude_backup.img.seek.zst -m /tmp/dell-mount
+# in another terminal, mount the reported device path (replace 0 if needed)
+sudo mount -o ro /dev/ublkb0 /mnt/dell
+
+# FUSE file mount
+zstd-seekable-mount ~/backups/dell_latitude_backup.img.seek.zst --backend fuse -m /tmp/dell-mount
 
 # verbose logging via RUST_LOG (defaults to info when unset)
 RUST_LOG=debug zstd-seekable-mount ~/backups/dell_latitude_backup.img.seek.zst
@@ -75,15 +92,16 @@ RUST_LOG=debug zstd-seekable-mount ~/backups/dell_latitude_backup.img.seek.zst
 
 | Flag | Default | Description |
 |------|---------|-------------|
-| `-m`, `--mount-point` | `./.zstd-seekable-mount` | directory to mount the FUSE filesystem |
-| `--no-auto-create-mount` | off | disable automatic creation of the mount point |
-| `--no-auto-unmount` | off | disable automatic unmount when the process exits |
+| `--backend` | `ublk` when compiled in, otherwise `fuse` | Select a compiled backend |
+| `-m`, `--mount-point` | `./.zstd-seekable-mount` for FUSE | FUSE mount directory |
+| `--no-auto-create-mount` | off | disable automatic creation of the FUSE mount point |
+| `--no-auto-unmount` | off | disable automatic FUSE unmount when the process exits |
 
 Set `RUST_LOG` (e.g. `debug`, `trace`) to control log verbosity; `pretty_env_logger` is used for output.
 
 ### Example archives
 
-| Archive | Filesystem | Filename metadata | File exposed by the mount |
+| Archive | Filesystem | Filename metadata | File exposed by FUSE |
 |---------|------------|-------------------|---------------------------|
 | `examples/named-ext2.img.seek.zst` | ext2 | yes | `named-ext2.img` |
 | `examples/legacy-fat16.img.seek.zst` | FAT16 | no (`--skip-meta`) | `disk.img` |

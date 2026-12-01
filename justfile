@@ -1,6 +1,16 @@
-# Build both CLI tools in release mode.
+# Build both CLI tools in release mode. Set CARGO_NO_DEFAULT_FEATURES=1 and
+# CARGO_FEATURES=ublk or fuse to build with only one backend.
 build:
-    cargo build --release --workspace
+    #!/usr/bin/env bash
+    set -euo pipefail
+    flags=()
+    if [ "${CARGO_NO_DEFAULT_FEATURES:-0}" = 1 ]; then
+        flags+=(--no-default-features)
+    fi
+    if [ -n "${CARGO_FEATURES:-}" ]; then
+        flags+=(--features "$CARGO_FEATURES")
+    fi
+    cargo build --release --workspace "${flags[@]}"
 
 # Rebuild the two checked-in sample archives (requires dd, mkfs.ext2, mkfs.vfat, mcopy).
 build-examples: build
