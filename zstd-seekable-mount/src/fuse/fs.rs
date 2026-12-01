@@ -1,4 +1,5 @@
 use std::{
+    ffi::OsString,
     io,
     sync::Arc,
     time::{Duration, SystemTime},
@@ -8,11 +9,12 @@ use fuser::{Errno, FileAttr, FileType, Filesystem, Generation, INodeNo, KernelCo
 
 use crate::block::BlockDevice;
 
-const DISK_IMG_INODE: u64 = 2;
+const IMAGE_INODE: u64 = 2;
 const HUGE_BLKSIZE: u32 = 2 * 1024 * 1024;
 
 pub struct FuseImageFS<B: BlockDevice> {
     pub backend: Arc<B>,
+    pub file_name: OsString,
 }
 
 impl<B: BlockDevice> FuseImageFS<B> {
@@ -20,7 +22,7 @@ impl<B: BlockDevice> FuseImageFS<B> {
         let now = SystemTime::now();
 
         FileAttr {
-            ino: INodeNo(DISK_IMG_INODE),
+            ino: INodeNo(IMAGE_INODE),
             size: self.backend.len(),
             blocks: self.backend.len().div_ceil(512),
             atime: now,
@@ -64,7 +66,7 @@ impl<B: BlockDevice + 'static> Filesystem for FuseImageFS<B> {
         name: &std::ffi::OsStr,
         reply: fuser::ReplyEntry,
     ) {
-        if parent == INodeNo::ROOT && name == "disk.img" {
+        if parent == INodeNo::ROOT && name == self.file_name {
             reply.entry(&Duration::from_secs(1), &self.file_attr(req), Generation(0));
         } else {
             reply.error(Errno::from_i32(libc::ENOENT));
@@ -103,7 +105,7 @@ impl<B: BlockDevice + 'static> Filesystem for FuseImageFS<B> {
                     },
                 );
             }
-            INodeNo(DISK_IMG_INODE) => {
+            INodeNo(IMAGE_INODE) => {
                 reply.attr(&Duration::from_secs(1), &self.file_attr(req));
             }
             _ => reply.error(Errno::from_i32(libc::ENOENT)),
@@ -121,7 +123,7 @@ impl<B: BlockDevice + 'static> Filesystem for FuseImageFS<B> {
         _lock_owner: Option<fuser::LockOwner>,
         reply: fuser::ReplyData,
     ) {
-        if ino != INodeNo(DISK_IMG_INODE) {
+        if ino != INodeNo(IMAGE_INODE) {
             reply.error(Errno::from_i32(libc::ENOENT));
             return;
         }
@@ -148,9 +150,21 @@ impl<B: BlockDevice + 'static> Filesystem for FuseImageFS<B> {
         }
 
         let entries = [
-            (INodeNo::ROOT, FileType::Directory, "."),
-            (INodeNo::ROOT, FileType::Directory, ".."),
-            (INodeNo(DISK_IMG_INODE), FileType::RegularFile, "disk.img"),
+            (
+                INodeNo::ROOT,
+                FileType::Directory,
+                std::ffi::OsStr::new("."),
+            ),
+            (
+                INodeNo::ROOT,
+                FileType::Directory,
+                std::ffi::OsStr::new(".."),
+            ),
+            (
+                INodeNo(IMAGE_INODE),
+                FileType::RegularFile,
+                self.file_name.as_os_str(),
+            ),
         ];
 
         for (i, entry) in entries.iter().enumerate().skip(offset as usize) {

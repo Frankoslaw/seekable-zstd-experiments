@@ -2,6 +2,28 @@
 build:
     cargo build --release --workspace
 
+# Rebuild the two checked-in sample archives (requires dd, mkfs.ext2, mkfs.vfat, mcopy).
+build-examples: build
+    #!/usr/bin/env bash
+    set -euo pipefail
+    temp_dir=$(mktemp -d)
+    trap 'rm -rf "$temp_dir"' EXIT
+
+    mkdir "$temp_dir/ext2-root"
+    printf 'ext2 example: this archive stores named-ext2.img as metadata.\n' > "$temp_dir/ext2-root/README.txt"
+    dd if=/dev/zero of="$temp_dir/named-ext2.img" bs=1M count=16 status=none
+    mkfs.ext2 -F -q -L NAMED -d "$temp_dir/ext2-root" "$temp_dir/named-ext2.img"
+    target/release/zstd-seekify "$temp_dir/named-ext2.img" --quiet
+
+    printf 'FAT16 example: this archive has no filename metadata and mounts as disk.img.\n' > "$temp_dir/README.TXT"
+    dd if=/dev/zero of="$temp_dir/legacy-fat16.img" bs=1M count=16 status=none
+    mkfs.vfat -F 16 -n LEGACY "$temp_dir/legacy-fat16.img"
+    mcopy -i "$temp_dir/legacy-fat16.img" "$temp_dir/README.TXT" ::README.TXT
+    target/release/zstd-seekify "$temp_dir/legacy-fat16.img" --skip-meta --quiet
+
+    install -m 644 "$temp_dir/named-ext2.img.seek.zst" examples/named-ext2.img.seek.zst
+    install -m 644 "$temp_dir/legacy-fat16.img.seek.zst" examples/legacy-fat16.img.seek.zst
+
 # Remove compiled artifacts.
 clean:
     cargo clean

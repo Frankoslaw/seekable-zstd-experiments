@@ -58,7 +58,9 @@ fn main() -> anyhow::Result<()> {
         backend.len() / 1024 / 1024
     );
 
-    let fs = FuseImageFS { backend };
+    let file_name = backend.file_name().to_os_string();
+    log::info!("Exposing image as: {}", file_name.to_string_lossy());
+    let fs = FuseImageFS { backend, file_name };
 
     if args.auto_create_mount {
         std::fs::create_dir_all(&args.mount_point)?;
@@ -72,7 +74,7 @@ fn main() -> anyhow::Result<()> {
 
     fuser::mount2(fs, &args.mount_point, &config)?;
 
-    return Ok(());
+    Ok(())
 }
 
 fn completion_shell() -> anyhow::Result<Option<Shell>> {
