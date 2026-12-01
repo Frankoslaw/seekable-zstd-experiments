@@ -101,3 +101,25 @@ impl BlockDevice for ZstdSeekableBackend {
         }
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::ZstdSeekableBackend;
+    use std::path::Path;
+
+    #[test]
+    fn legacy_archive_uses_disk_img() {
+        let path =
+            Path::new(env!("CARGO_MANIFEST_DIR")).join("../examples/legacy-fat16.img.seek.zst");
+        let backend = ZstdSeekableBackend::from_zstd_file(&path).unwrap();
+        assert_eq!(backend.file_name(), "disk.img");
+    }
+
+    #[test]
+    fn named_archive_uses_embedded_name() {
+        let path =
+            Path::new(env!("CARGO_MANIFEST_DIR")).join("../examples/named-ext2.img.seek.zst");
+        let backend = ZstdSeekableBackend::from_zstd_file(&path).unwrap();
+        assert_eq!(backend.file_name(), "named-ext2.img");
+    }
+}
