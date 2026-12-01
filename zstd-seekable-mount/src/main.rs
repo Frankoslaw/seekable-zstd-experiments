@@ -1,6 +1,8 @@
+use anyhow::Context;
 use clap::{CommandFactory, Parser, ValueEnum};
 use clap_complete::{Shell, generate};
 use std::io;
+use std::{os::unix::process::CommandExt, process::Command};
 use std::{path::PathBuf, sync::Arc};
 #[cfg(feature = "fuse")]
 use std::{
@@ -59,9 +61,15 @@ struct Args {
 
     #[arg(
         long,
-        help = "Mount every partition read-only under the mount directory"
+        help = "Expose the block device or FUSE image without mounting its filesystem"
     )]
-    auto_mount: bool,
+    no_auto_mount: bool,
+
+    #[arg(
+        long,
+        help = "Name partition subdirectories by UUID instead of partition name or label"
+    )]
+    use_uuid: bool,
 
     #[arg(
         long,
@@ -87,6 +95,7 @@ fn main() -> anyhow::Result<()> {
 
     let args = Args::parse();
     validate_args(&args)?;
+    elevate_if_needed(&args)?;
 
     if std::env::var("RUST_LOG").is_err() {
         unsafe { std::env::set_var("RUST_LOG", "info") };
@@ -106,11 +115,12 @@ fn main() -> anyhow::Result<()> {
     match args.backend {
         #[cfg(feature = "ublk")]
         Backend::Ublk => {
-            let mounts = args.auto_mount.then(|| partitions::AutoMount {
+            let mounts = (!args.no_auto_mount).then(|| partitions::AutoMount {
                 root: mount_dir(&args),
                 image_name: backend.file_name().to_os_string(),
                 image_size: backend.len(),
                 create_dirs: !args.no_create_mount_dir,
+                use_uuid: args.use_uuid,
             });
             ublk::serve(backend, mounts)
         }
@@ -121,20 +131,51 @@ fn main() -> anyhow::Result<()> {
     }
 }
 
+fn needs_administrator(args: &Args) -> bool {
+    match args.backend {
+        #[cfg(feature = "ublk")]
+        Backend::Ublk => true,
+        #[cfg(feature = "fuse")]
+        Backend::Fuse => !args.no_auto_mount,
+        #[cfg(not(any(feature = "ublk", feature = "fuse")))]
+        Backend::NoBackend => false,
+    }
+}
+
+fn elevate_if_needed(args: &Args) -> anyhow::Result<()> {
+    if !needs_administrator(args) || unsafe { libc::geteuid() } == 0 {
+        return Ok(());
+    }
+
+    let executable = std::env::current_exe()?;
+    eprintln!("Mounting requires administrator privileges; requesting them with sudo.");
+    let error = Command::new("sudo")
+        .arg("--")
+        .arg(executable)
+        .args(std::env::args_os().skip(1))
+        .exec();
+    Err(error).context("Could not relaunch with sudo")
+}
+
 fn validate_args(args: &Args) -> anyhow::Result<()> {
+    if args.no_auto_mount && args.use_uuid {
+        anyhow::bail!("--use-uuid requires automatic mounting");
+    }
     #[cfg(feature = "ublk")]
     if args.backend == Backend::Ublk {
         #[cfg(feature = "fuse")]
         if args.no_auto_unmount {
             anyhow::bail!("--no-auto-unmount requires --backend fuse");
         }
-        if !args.auto_mount && (args.mount_dir.is_some() || args.no_create_mount_dir) {
-            anyhow::bail!("--mount-dir and --no-create-mount-dir require --auto-mount with ublk");
+        if args.no_auto_mount && (args.mount_dir.is_some() || args.no_create_mount_dir) {
+            anyhow::bail!(
+                "--mount-dir and --no-create-mount-dir require automatic mounting with ublk"
+            );
         }
     }
     #[cfg(feature = "fuse")]
-    if args.backend == Backend::Fuse && args.auto_mount && args.no_auto_unmount {
-        anyhow::bail!("--auto-mount requires automatic FUSE unmount");
+    if args.backend == Backend::Fuse && !args.no_auto_mount && args.no_auto_unmount {
+        anyhow::bail!("automatic mounting requires automatic FUSE unmount");
     }
     Ok(())
 }
@@ -161,7 +202,7 @@ fn run_fuse(backend: Arc<ZstdSeekableBackend>, args: &Args) -> anyhow::Result<()
     if !args.no_auto_unmount {
         config.mount_options.push(MountOption::AutoUnmount);
     }
-    if !args.auto_mount {
+    if args.no_auto_mount {
         return fuser::mount2(fs, root.path(), &config).map_err(Into::into);
     }
 
@@ -174,6 +215,7 @@ fn run_fuse(backend: Arc<ZstdSeekableBackend>, args: &Args) -> anyhow::Result<()
         image_name: file_name,
         image_size,
         create_dirs: !args.no_create_mount_dir,
+        use_uuid: args.use_uuid,
     };
     let result = run_fuse_partitions(&session, &source, &options);
     let fuse_result = session.umount_and_join();
@@ -225,7 +267,7 @@ fn completion_shell() -> anyhow::Result<Option<Shell>> {
 
 #[cfg(test)]
 mod tests {
-    use super::{Args, Backend, validate_args};
+    use super::{Args, Backend, needs_administrator, validate_args};
     use clap::Parser;
 
     #[cfg(feature = "fuse")]
@@ -236,7 +278,8 @@ mod tests {
         assert_eq!(defaults.backend, Backend::Ublk);
         #[cfg(not(feature = "ublk"))]
         assert_eq!(defaults.backend, Backend::Fuse);
-        assert!(!defaults.auto_mount);
+        assert!(!defaults.no_auto_mount);
+        assert!(needs_administrator(&defaults));
         assert!(!defaults.no_create_mount_dir);
         assert!(!defaults.no_auto_unmount);
 
@@ -256,30 +299,53 @@ mod tests {
     fn ublk_only_build_selects_ublk() {
         let defaults = Args::try_parse_from(["mount", "image.seek.zst"]).unwrap();
         assert_eq!(defaults.backend, Backend::Ublk);
+        assert!(needs_administrator(&defaults));
     }
 
     #[test]
     fn auto_mount_accepts_a_mount_directory() {
+        let args =
+            Args::try_parse_from(["mount", "image.seek.zst", "--mount-dir", "/tmp/partitions"])
+                .unwrap();
+        assert!(!args.no_auto_mount);
+        assert!(validate_args(&args).is_ok());
+    }
+
+    #[test]
+    fn uuid_names_require_automatic_mounting() {
+        let args = Args::try_parse_from(["mount", "image.seek.zst", "--use-uuid"]).unwrap();
+        assert!(args.use_uuid);
+        assert!(validate_args(&args).is_ok());
+
+        let disabled =
+            Args::try_parse_from(["mount", "image.seek.zst", "--use-uuid", "--no-auto-mount"])
+                .unwrap();
+        assert!(validate_args(&disabled).is_err());
+    }
+
+    #[cfg(feature = "fuse")]
+    #[test]
+    fn fuse_file_only_does_not_need_administrator() {
         let args = Args::try_parse_from([
             "mount",
             "image.seek.zst",
-            "--auto-mount",
-            "--mount-dir",
-            "/tmp/partitions",
+            "--backend",
+            "fuse",
+            "--no-auto-mount",
         ])
         .unwrap();
-        assert!(args.auto_mount);
-        assert!(validate_args(&args).is_ok());
+        assert!(!needs_administrator(&args));
     }
 
     #[cfg(feature = "ublk")]
     #[test]
-    fn mount_directory_requires_auto_mount_for_ublk() {
+    fn mount_directory_requires_automatic_mounting_for_ublk() {
         let args = Args::try_parse_from([
             "mount",
             "image.seek.zst",
             "--backend",
             "ublk",
+            "--no-auto-mount",
             "--mount-dir",
             "/tmp/partitions",
         ])
