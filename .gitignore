@@ -2,3 +2,5 @@
 *.img
 test-mount
 .archive-mount
+.zstd-seekable-mount
+/examples/server-sda.seek.zst

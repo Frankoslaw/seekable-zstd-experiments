@@ -63,56 +63,72 @@ zstd-seekify ~/backups/dell_latitude_backup.img --skip-meta
 
 zstd-seekable-mount
 ---
-Expose a seekable `.zst` image as a read-only Linux block device. By default,
-the tool starts a ublk server and prints the allocated `/dev/ublkbN` path.
-Keep the process running while the block device is in use; Ctrl+C removes it.
-The image size must be a nonzero multiple of 512 bytes. The kernel ublk driver
-and access to `/dev/ublk-control` are required (load the `ublk_drv` module if
-needed). The exposed device can also be mounted manually.
+By default, expose the image as a read-only ublk block device and mount its
+filesystem at `./.zstd-seekable-mount/<image-name>`. Images with multiple
+partitions use named subdirectories such as
+`./.zstd-seekable-mount/disk.img/boot`. Names come from the GPT partition
+name, filesystem label, partition UUID, or filesystem UUID, in that order.
+Use `--use-uuid` to prefer the partition UUID, then filesystem UUID, for
+subdirectories. Both GPT and MBR partition tables are supported; MBR has no
+partition names, so normal mode starts with the filesystem label. If no
+identifier exists, the subdirectory uses `pN`. Names are made safe for paths,
+and duplicates get a partition-number suffix.
+Keep the process running while using the mounts; Ctrl+C unmounts them and removes the device.
+Partitions without a directly mountable filesystem, such as BIOS boot, swap,
+encrypted, or LVM partitions, are skipped; remaining mounts keep their
+original partition numbers.
+XFS and ext3/ext4 partitions mount without journal recovery to keep the image
+read-only. A filesystem captured without a clean shutdown may therefore show
+an inconsistent view or refuse to mount.
 
-Select `--backend fuse` for the old single-file mount. Its visible filename
-comes from metadata inside the archive; when metadata is absent or invalid it
-uses `disk.img`.
+The tool prompts through `sudo` when a command needs administrator privileges.
+It relaunches the installed binary by its absolute path, so a per-user install
+in `~/.local/bin` works without adding that directory to root's `PATH`.
+Ublk devices and filesystem mounts need administrator privileges; FUSE file-only
+mode does not. Load `ublk_drv` first if `/dev/ublk-control` is missing. The
+decompressed image size must be a nonzero multiple of 512 bytes. Automatic
+mounting also needs `partx`, `blkid`, `losetup`, `mount`, `umount`, and
+`mountpoint`.
 
-`--auto-mount` mounts every detected partition read-only under
-`./.zstd-seekable-mount/<image-name>p1`, `<image-name>p2`, and so on. It
-works with either backend. For an image containing a filesystem directly,
-without a partition table, the whole image is mounted as `p1`. The FUSE
-backend keeps its source image at `.zstd-seekable-mount/.source/<image-name>`
-while partition mounts are active. Auto mounting requires `partx`, `blkid`,
-`losetup`, `mount`, `umount`, `mountpoint`, available loop devices, and
-permission to create read-only mounts. Child mounts and loop devices are
-cleaned up before the backing device or FUSE session stops.
+Select `--backend fuse` to expose the image through FUSE. Its visible filename
+comes from archive metadata, or `disk.img` if metadata is absent or invalid.
+With automatic mounting, FUSE keeps that file at
+`.zstd-seekable-mount/.source/<image-name>`. Use `--no-auto-mount` to expose
+only the ublk device or FUSE image file.
 
 **Usage**
 
 ```sh
-# expose a read-only block device (default backend)
+# mount the example ext2 filesystem at .zstd-seekable-mount/named-ext2.img
 zstd-seekable-mount examples/named-ext2.img.seek.zst
 
-# in another terminal, mount the reported device path for this direct ext2 image
-sudo mount -o ro /dev/ublkb0 /mnt/example
+# use partition UUIDs for a partitioned image
+zstd-seekable-mount ~/backups/dell_latitude_backup.img.seek.zst --use-uuid
 
-# mount every partition beneath ./.zstd-seekable-mount
-zstd-seekable-mount ~/backups/dell_latitude_backup.img.seek.zst --auto-mount
+# expose only the read-only block device
+zstd-seekable-mount examples/named-ext2.img.seek.zst --no-auto-mount
 
-# FUSE file mount
+# mount partitions beneath a custom directory
+zstd-seekable-mount ~/backups/dell_latitude_backup.img.seek.zst -m /mnt/dell-mount
+
+# FUSE image file only
+zstd-seekable-mount ~/backups/dell_latitude_backup.img.seek.zst --backend fuse --no-auto-mount -m /tmp/dell-mount
+
+# FUSE with named partition mounts in /tmp/dell-mount
 zstd-seekable-mount ~/backups/dell_latitude_backup.img.seek.zst --backend fuse -m /tmp/dell-mount
 
-# FUSE image with partition mounts in /tmp/dell-mount/<image-name>pN
-zstd-seekable-mount ~/backups/dell_latitude_backup.img.seek.zst --backend fuse --auto-mount -m /tmp/dell-mount
-
 # verbose logging via RUST_LOG (defaults to info when unset)
-RUST_LOG=debug zstd-seekable-mount ~/backups/dell_latitude_backup.img.seek.zst
+RUST_LOG=debug zstd-seekable-mount ~/backups/dell_latitude_backup.img.seek.zst --backend fuse --no-auto-mount
 ```
 
 | Flag | Default | Description |
 |------|---------|-------------|
 | `--backend` | `ublk` when compiled in, otherwise `fuse` | Select a compiled backend |
-| `--auto-mount` | off | mount partitions under the mount directory |
+| `--no-auto-mount` | off | expose the device or FUSE image without mounting filesystems |
+| `--use-uuid` | off | use partition or filesystem UUIDs for subdirectory names |
 | `-m`, `--mount-dir` | `./.zstd-seekable-mount` | FUSE file mount or parent for partition mounts; `--mount-point` is an alias |
 | `--no-create-mount-dir` | off | require mount directories to exist |
-| `--no-auto-unmount` | off | disable automatic FUSE unmount; incompatible with `--auto-mount` |
+| `--no-auto-unmount` | off | disable automatic FUSE unmount; requires `--no-auto-mount` |
 
 Set `RUST_LOG` (e.g. `debug`, `trace`) to control log verbosity; `pretty_env_logger` is used for output.
 
