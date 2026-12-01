@@ -76,8 +76,8 @@ RUST_LOG=debug zstd-seekable-mount ~/backups/dell_latitude_backup.img.seek.zst
 | Flag | Default | Description |
 |------|---------|-------------|
 | `-m`, `--mount-point` | `./.zstd-seekable-mount` | directory to mount the FUSE filesystem |
-| `--auto-create-mount` | `true` | create the mount point if it does not exist |
-| `--auto-unmount` | `true` | unmount when the process exits |
+| `--no-auto-create-mount` | off | disable automatic creation of the mount point |
+| `--no-auto-unmount` | off | disable automatic unmount when the process exits |
 
 Set `RUST_LOG` (e.g. `debug`, `trace`) to control log verbosity; `pretty_env_logger` is used for output.
 

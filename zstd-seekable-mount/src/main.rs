@@ -24,11 +24,11 @@ struct Args {
     #[arg(short, long, default_value = "./.zstd-seekable-mount")]
     mount_point: PathBuf,
 
-    #[arg(long, default_value_t = true)]
-    auto_create_mount: bool,
+    #[arg(long, help = "Do not create the mount point if it is missing")]
+    no_auto_create_mount: bool,
 
-    #[arg(long, default_value_t = true)]
-    auto_unmount: bool,
+    #[arg(long, help = "Do not unmount automatically when the process exits")]
+    no_auto_unmount: bool,
 }
 
 fn main() -> anyhow::Result<()> {
@@ -62,13 +62,13 @@ fn main() -> anyhow::Result<()> {
     log::info!("Exposing image as: {}", file_name.to_string_lossy());
     let fs = FuseImageFS { backend, file_name };
 
-    if args.auto_create_mount {
+    if !args.no_auto_create_mount {
         std::fs::create_dir_all(&args.mount_point)?;
     }
 
     // TODO: move to builder pattern
     let mut config = default_config();
-    if args.auto_unmount {
+    if !args.no_auto_unmount {
         config.mount_options.push(MountOption::AutoUnmount);
     }
 
@@ -100,4 +100,27 @@ fn completion_shell() -> anyhow::Result<Option<Shell>> {
         }
     }
     Ok(None)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::Args;
+    use clap::Parser;
+
+    #[test]
+    fn auto_mount_behaviors_are_enabled_until_disabled() {
+        let defaults = Args::try_parse_from(["mount", "image.seek.zst"]).unwrap();
+        assert!(!defaults.no_auto_create_mount);
+        assert!(!defaults.no_auto_unmount);
+
+        let disabled = Args::try_parse_from([
+            "mount",
+            "image.seek.zst",
+            "--no-auto-create-mount",
+            "--no-auto-unmount",
+        ])
+        .unwrap();
+        assert!(disabled.no_auto_create_mount);
+        assert!(disabled.no_auto_unmount);
+    }
 }
