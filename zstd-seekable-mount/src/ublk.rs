@@ -1,12 +1,13 @@
 use std::{
     rc::Rc,
-    sync::{Arc, Mutex},
+    sync::{Arc, Mutex, mpsc},
+    thread,
 };
 
 use anyhow::{Context, ensure};
 use libublk::{
     BufDesc, UblkError, UblkFlags,
-    ctrl::UblkCtrlBuilder,
+    ctrl::{UblkCtrl, UblkCtrlBuilder},
     helpers::IoBuf,
     io::{UblkDev, UblkQueue},
     sys,
@@ -35,25 +36,34 @@ pub fn serve(
             .nr_queues(1)
             .dev_flags(UblkFlags::UBLK_DEV_F_ADD_DEV)
             .build()
-            .context("Could not create ublk device; check /dev/ublk-control and permissions")?,
+            .map_err(device_creation_error)?,
     );
-    let signal_ctrl = Arc::clone(&ctrl);
     let mounts: Arc<Mutex<Option<MountSet>>> = Arc::new(Mutex::new(None));
     let signal_mounts = Arc::clone(&mounts);
+    let (signal_tx, signal_rx) = mpsc::channel();
+    let startup_shutdown = signal_tx.clone();
     ctrlc::set_handler(move || {
-        let mut mounted = signal_mounts.lock().unwrap();
-        if let Some(set) = mounted.as_mut()
-            && let Err(error) = set.unmount_all()
-        {
-            log::error!("Failed to unmount partitions: {error}");
-            return;
-        }
-        mounted.take();
-        drop(mounted);
-        if let Err(error) = signal_ctrl.kill_dev() {
-            log::error!("Failed to stop ublk device: {error}");
-        }
+        let _ = signal_tx.send(());
     })?;
+    let device_id = ctrl.dev_info().dev_id as i32;
+    thread::spawn(move || {
+        while signal_rx.recv().is_ok() {
+            log::info!("Cleaning up mounts and stopping ublk device");
+            let mut mounted = signal_mounts.lock().unwrap();
+            if let Some(set) = mounted.as_mut()
+                && let Err(error) = set.unmount_all()
+            {
+                log::error!("Failed to unmount partitions: {error}");
+                continue;
+            }
+            mounted.take();
+            drop(mounted);
+            match UblkCtrl::new_simple(device_id).and_then(|ctrl| ctrl.kill_dev()) {
+                Ok(_) => break,
+                Err(error) => log::error!("Failed to stop ublk device: {error}"),
+            }
+        }
+    });
 
     let device_mounts = Arc::clone(&mounts);
     let startup_error: Arc<Mutex<Option<anyhow::Error>>> = Arc::new(Mutex::new(None));
@@ -73,15 +83,24 @@ pub fn serve(
             let source = std::path::PathBuf::from(format!("/dev/ublkb{}", ctrl.dev_info().dev_id));
             log::info!("Read-only block device ready: {}", source.display());
             if let Some(options) = auto_mount {
+                let mut mounted = device_mounts.lock().unwrap();
                 match MountSet::mount(&source, &options) {
-                    Ok(set) => *device_mounts.lock().unwrap() = Some(set),
+                    Ok(set) => {
+                        *mounted = Some(set);
+                        log::info!("Press Ctrl+C to unmount and remove the device");
+                    }
                     Err(error) => {
+                        log::error!("Automatic mount failed: {error:#}");
                         *device_error.lock().unwrap() = Some(error);
-                        let _ = ctrl.kill_dev();
+                        drop(mounted);
+                        if startup_shutdown.send(()).is_err() {
+                            log::error!("Could not request ublk shutdown after mount failure");
+                        }
                     }
                 }
+            } else {
+                log::info!("Press Ctrl+C to remove the device");
             }
-            log::info!("Press Ctrl+C to remove the device");
         },
     );
     let cleanup = if let Some(mut set) = mounts.lock().unwrap().take() {
@@ -96,6 +115,16 @@ pub fn serve(
     cleanup?;
     result.context("ublk device stopped with an error")?;
     Ok(())
+}
+
+fn device_creation_error(error: UblkError) -> anyhow::Error {
+    match error {
+        UblkError::UringIOError(status) if status < 0 => {
+            let cause = std::io::Error::from_raw_os_error(-status);
+            anyhow::anyhow!("Could not create ublk device: {cause} (kernel status {status})")
+        }
+        other => anyhow::Error::new(other).context("Could not create ublk device"),
+    }
 }
 
 fn serve_queue(qid: u16, dev: &UblkDev, backend: Arc<ZstdSeekableBackend>) -> anyhow::Result<()> {
