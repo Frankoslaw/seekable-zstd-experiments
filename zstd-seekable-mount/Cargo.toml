@@ -6,7 +6,7 @@ edition = "2024"
 [features]
 default = ["ublk", "fuse"]
 ublk = ["dep:ctrlc", "dep:libublk", "dep:smol"]
-fuse = ["dep:fuser", "dep:num_cpus"]
+fuse = ["dep:ctrlc", "dep:fuser", "dep:num_cpus"]
 
 [dependencies]
 anyhow = "1.0.102"

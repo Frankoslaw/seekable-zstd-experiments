@@ -68,23 +68,39 @@ the tool starts a ublk server and prints the allocated `/dev/ublkbN` path.
 Keep the process running while the block device is in use; Ctrl+C removes it.
 The image size must be a nonzero multiple of 512 bytes. The kernel ublk driver
 and access to `/dev/ublk-control` are required (load the `ublk_drv` module if
-needed). Mount the filesystem on the device from another terminal.
+needed). The exposed device can also be mounted manually.
 
 Select `--backend fuse` for the old single-file mount. Its visible filename
 comes from metadata inside the archive; when metadata is absent or invalid it
 uses `disk.img`.
 
+`--auto-mount` mounts every detected partition read-only under
+`./.zstd-seekable-mount/<image-name>p1`, `<image-name>p2`, and so on. It
+works with either backend. For an image containing a filesystem directly,
+without a partition table, the whole image is mounted as `p1`. The FUSE
+backend keeps its source image at `.zstd-seekable-mount/.source/<image-name>`
+while partition mounts are active. Auto mounting requires `partx`, `blkid`,
+`losetup`, `mount`, `umount`, `mountpoint`, available loop devices, and
+permission to create read-only mounts. Child mounts and loop devices are
+cleaned up before the backing device or FUSE session stops.
+
 **Usage**
 
 ```sh
 # expose a read-only block device (default backend)
-zstd-seekable-mount ~/Documents/dell_latitude_backup/dell_latitude_backup.img.seek.zst
+zstd-seekable-mount examples/named-ext2.img.seek.zst
 
-# in another terminal, mount the reported device path (replace 0 if needed)
-sudo mount -o ro /dev/ublkb0 /mnt/dell
+# in another terminal, mount the reported device path for this direct ext2 image
+sudo mount -o ro /dev/ublkb0 /mnt/example
+
+# mount every partition beneath ./.zstd-seekable-mount
+zstd-seekable-mount ~/backups/dell_latitude_backup.img.seek.zst --auto-mount
 
 # FUSE file mount
 zstd-seekable-mount ~/backups/dell_latitude_backup.img.seek.zst --backend fuse -m /tmp/dell-mount
+
+# FUSE image with partition mounts in /tmp/dell-mount/<image-name>pN
+zstd-seekable-mount ~/backups/dell_latitude_backup.img.seek.zst --backend fuse --auto-mount -m /tmp/dell-mount
 
 # verbose logging via RUST_LOG (defaults to info when unset)
 RUST_LOG=debug zstd-seekable-mount ~/backups/dell_latitude_backup.img.seek.zst
@@ -93,9 +109,10 @@ RUST_LOG=debug zstd-seekable-mount ~/backups/dell_latitude_backup.img.seek.zst
 | Flag | Default | Description |
 |------|---------|-------------|
 | `--backend` | `ublk` when compiled in, otherwise `fuse` | Select a compiled backend |
-| `-m`, `--mount-point` | `./.zstd-seekable-mount` for FUSE | FUSE mount directory |
-| `--no-auto-create-mount` | off | disable automatic creation of the FUSE mount point |
-| `--no-auto-unmount` | off | disable automatic FUSE unmount when the process exits |
+| `--auto-mount` | off | mount partitions under the mount directory |
+| `-m`, `--mount-dir` | `./.zstd-seekable-mount` | FUSE file mount or parent for partition mounts; `--mount-point` is an alias |
+| `--no-create-mount-dir` | off | require mount directories to exist |
+| `--no-auto-unmount` | off | disable automatic FUSE unmount; incompatible with `--auto-mount` |
 
 Set `RUST_LOG` (e.g. `debug`, `trace`) to control log verbosity; `pretty_env_logger` is used for output.
 

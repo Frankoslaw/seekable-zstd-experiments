@@ -1,4 +1,7 @@
-use std::{rc::Rc, sync::Arc};
+use std::{
+    rc::Rc,
+    sync::{Arc, Mutex},
+};
 
 use anyhow::{Context, ensure};
 use libublk::{
@@ -9,11 +12,17 @@ use libublk::{
     sys,
 };
 
-use crate::block::{BlockDevice, seekable::ZstdSeekableBackend};
+use crate::{
+    block::{BlockDevice, seekable::ZstdSeekableBackend},
+    partitions::{AutoMount, MountSet},
+};
 
 const SECTOR_SIZE: u64 = 512;
 
-pub fn serve(backend: Arc<ZstdSeekableBackend>) -> anyhow::Result<()> {
+pub fn serve(
+    backend: Arc<ZstdSeekableBackend>,
+    auto_mount: Option<AutoMount>,
+) -> anyhow::Result<()> {
     let size = backend.len();
     ensure!(
         size > 0 && size.is_multiple_of(SECTOR_SIZE),
@@ -29,12 +38,26 @@ pub fn serve(backend: Arc<ZstdSeekableBackend>) -> anyhow::Result<()> {
             .context("Could not create ublk device; check /dev/ublk-control and permissions")?,
     );
     let signal_ctrl = Arc::clone(&ctrl);
+    let mounts: Arc<Mutex<Option<MountSet>>> = Arc::new(Mutex::new(None));
+    let signal_mounts = Arc::clone(&mounts);
     ctrlc::set_handler(move || {
+        let mut mounted = signal_mounts.lock().unwrap();
+        if let Some(set) = mounted.as_mut()
+            && let Err(error) = set.unmount_all()
+        {
+            log::error!("Failed to unmount partitions: {error}");
+            return;
+        }
+        mounted.take();
+        drop(mounted);
         if let Err(error) = signal_ctrl.kill_dev() {
             log::error!("Failed to stop ublk device: {error}");
         }
     })?;
 
+    let device_mounts = Arc::clone(&mounts);
+    let startup_error: Arc<Mutex<Option<anyhow::Error>>> = Arc::new(Mutex::new(None));
+    let device_error = Arc::clone(&startup_error);
     let result = ctrl.run_target(
         |dev| {
             dev.set_default_params(size);
@@ -46,15 +69,31 @@ pub fn serve(backend: Arc<ZstdSeekableBackend>) -> anyhow::Result<()> {
                 log::error!("ublk queue {qid} stopped: {error}");
             }
         },
-        |ctrl| {
-            log::info!(
-                "Read-only block device ready: /dev/ublkb{}",
-                ctrl.dev_info().dev_id
-            );
+        move |ctrl| {
+            let source = std::path::PathBuf::from(format!("/dev/ublkb{}", ctrl.dev_info().dev_id));
+            log::info!("Read-only block device ready: {}", source.display());
+            if let Some(options) = auto_mount {
+                match MountSet::mount(&source, &options) {
+                    Ok(set) => *device_mounts.lock().unwrap() = Some(set),
+                    Err(error) => {
+                        *device_error.lock().unwrap() = Some(error);
+                        let _ = ctrl.kill_dev();
+                    }
+                }
+            }
             log::info!("Press Ctrl+C to remove the device");
         },
     );
+    let cleanup = if let Some(mut set) = mounts.lock().unwrap().take() {
+        set.unmount_all()
+    } else {
+        Ok(())
+    };
     let _ = ctrl.del_dev();
+    if let Some(error) = startup_error.lock().unwrap().take() {
+        return Err(error);
+    }
+    cleanup?;
     result.context("ublk device stopped with an error")?;
     Ok(())
 }

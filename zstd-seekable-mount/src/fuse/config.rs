@@ -3,7 +3,6 @@ use fuser::{Config, MountOption, SessionACL};
 pub fn default_config() -> Config {
     let mut config = Config::default();
 
-    // config.mount_options.push(MountOption::AutoUnmount);
     config.mount_options.push(MountOption::RO);
     config
         .mount_options
